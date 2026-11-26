@@ -1,0 +1,10 @@
+[project]
+name = "football-scraper"
+version = "2.0.0"
+description = "Transfermarkt player statistics scraper for the top 6 European leagues (CSV export)."
+requires-python = ">=3.10"
+readme = "README.md"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

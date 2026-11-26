@@ -1,0 +1,24 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+.pytest_cache/
+venv/
+.venv/
+
+# --- Secrets / local config ---
+.env
+.claude/
+
+# --- Runtime output ---
+logs/
+data/*
+!data/sample/
+
+# --- Local-only files ---
+.backup/
+NOTATKI_PROJEKT.md
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+.DS_Store
