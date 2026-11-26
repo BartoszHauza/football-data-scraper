@@ -1,5 +1,5 @@
 """
-Quick analysis of the scraped CSV files - generates the charts used in README.
+Quick analysis of the scraped CSV files - generates summary charts.
 
     python scripts/analyze.py              # reads data/*.csv, writes docs/img/*.png
 
