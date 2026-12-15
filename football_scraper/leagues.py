@@ -39,6 +39,14 @@ def club_stats_url(club_id: str, year: int) -> str:
     return f"{BASE_URL}/a/leistungsdaten/verein/{club_id}/saison_id/{year}/plus/1"
 
 
+def club_squad_url(club_id: str, year: int) -> str:
+    """
+    Detailed squad page ("kader") of a club: market value, height, foot,
+    contract... `/plus/1` = detailed view (without it most columns are missing).
+    """
+    return f"{BASE_URL}/a/kader/verein/{club_id}/saison_id/{year}/plus/1"
+
+
 LEAGUES: dict[str, League] = {
     league.key: league
     for league in [

@@ -17,6 +17,9 @@ Two display modes:
 
 import logging
 import random
+import re
+import shutil
+import subprocess
 import time
 
 from . import config
@@ -24,6 +27,39 @@ from . import config
 log = logging.getLogger(__name__)
 
 WAF_PAGE_TITLE = "Human Verification"
+
+
+class SessionExpiredError(RuntimeError):
+    """
+    The WAF challenge did not clear on its own - the verification cookie in
+    the Chrome profile has expired and a human has to solve it again
+    (scripts/refresh_session.sh). Retrying other pages is pointless, so the
+    pipeline stops the whole run when it sees this error.
+    """
+
+
+def installed_chrome_major() -> int | None:
+    """
+    Major version of the installed Chrome, e.g. 158.
+
+    Without it, undetected-chromedriver downloads the *newest* ChromeDriver,
+    which refuses to start when Chrome itself hasn't auto-updated yet
+    ("This version of ChromeDriver only supports Chrome version 159").
+    Returns None (= let uc decide) if the version can't be detected.
+    """
+    for binary in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        path = shutil.which(binary)
+        if not path:
+            continue
+        try:
+            out = subprocess.run([path, "--version"], capture_output=True,
+                                 text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        match = re.search(r"(\d+)\.\d+\.\d+", out)
+        if match:
+            return int(match.group(1))
+    return None
 
 
 class BrowserSession:
@@ -61,7 +97,7 @@ class BrowserSession:
         options.add_argument(f"--user-data-dir={config.CHROME_PROFILE_DIR}")
 
         log.info("Starting Chrome (profile: %s)", config.CHROME_PROFILE_DIR)
-        self._driver = uc.Chrome(options=options)
+        self._driver = uc.Chrome(options=options, version_main=installed_chrome_major())
         return self
 
     def __exit__(self, *exc_info) -> None:
@@ -90,7 +126,7 @@ class BrowserSession:
 
         Headed mode waits indefinitely (a human is solving it). Virtual mode
         gives the challenge WAF_TIMEOUT seconds to auto-resolve and then
-        raises TimeoutError - usually a sign the profile's cookie expired.
+        raises SessionExpiredError.
         """
         if WAF_PAGE_TITLE not in self._driver.title:
             return
@@ -110,9 +146,9 @@ class BrowserSession:
                 log.info("Verification passed")
                 return
 
-        raise TimeoutError(
+        raise SessionExpiredError(
             f"WAF challenge not cleared within {config.WAF_TIMEOUT}s. "
-            "Run once with --headed to refresh the session in the Chrome profile."
+            "Run scripts/refresh_session.sh to solve it once in a visible Chrome window."
         )
 
     def _simulate_reading(self) -> None:

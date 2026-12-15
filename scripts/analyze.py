@@ -1,9 +1,9 @@
 """
 Quick analysis of the scraped CSV files - generates summary charts.
 
-    python scripts/analyze.py              # reads data/*.csv, writes docs/img/*.png
+    python scripts/analyze.py   # reads data/parquet/player_stats/, writes docs/img/*.png
 
-For every (league, season) pair the newest CSV in data/ is used.
+For every (league, season) pair the newest snapshot is used.
 """
 
 import re
@@ -14,11 +14,11 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "data"
+DATA_DIR = ROOT / "data" / "parquet" / "player_stats"
 IMG_DIR = ROOT / "docs" / "img"
 
-# Premier_League_2024_2025_20260416.csv  /  ..._20260423_1756.csv
-FILE_RE = re.compile(r"^(?P<league>.+)_(?P<y1>\d{4})_(?P<y2>\d{4})_(?P<stamp>\d{8}(?:_\d{4})?)\.csv$")
+# 2026-12-15/premier_league_2026_2027_1756.parquet
+FILE_RE = re.compile(r"^(?P<league>.+)_(?P<y1>\d{4})_(?P<y2>\d{4})_(?P<time>\d{4})\.parquet$")
 
 LEAGUE_COUNTRY = {
     "Premier League": "England", "La Liga": "Spain", "Bundesliga": "Germany",
@@ -31,20 +31,21 @@ BLUE, ORANGE = "#2a78d6", "#eb6834"
 
 
 def load_latest() -> pd.DataFrame:
-    """Read the newest CSV for every league/season into one DataFrame."""
+    """Read the newest snapshot for every league/season into one DataFrame."""
     newest: dict[tuple[str, str], tuple[str, Path]] = {}
-    for path in DATA_DIR.glob("*.csv"):
+    for path in DATA_DIR.glob("*/*.parquet"):
         m = FILE_RE.match(path.name)
         if not m:
             continue
         key = (m["league"], m["y1"])
-        if key not in newest or m["stamp"] > newest[key][0]:
-            newest[key] = (m["stamp"], path)
+        stamp = f"{path.parent.name}_{m['time']}"   # day folder + time
+        if key not in newest or stamp > newest[key][0]:
+            newest[key] = (stamp, path)
 
     if not newest:
-        sys.exit(f"No CSV files found in {DATA_DIR} - run the scraper first.")
+        sys.exit(f"No Parquet files found in {DATA_DIR} - run `stats` first.")
 
-    frames = [pd.read_csv(path, encoding="utf-8-sig") for _, path in newest.values()]
+    frames = [pd.read_parquet(path) for _, path in newest.values()]
     return pd.concat(frames, ignore_index=True)
 
 

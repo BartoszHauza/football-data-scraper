@@ -1,39 +1,70 @@
 """
-Pipeline orchestration - ties browser, parser and CSV export together.
+Pipeline orchestration - ties browser, parser and file output together.
+
+Both jobs walk the same tree and differ only in which club page they open
+and how they parse it:
 
     for each season:
         for each league:
             fetch league page  -> parse clubs
             for each club:
-                fetch stats page -> parse players
-            write league CSV
+                fetch job page -> parse rows
+            write league files (Parquet + CSV)
+
+    job "stats"  -> performance page ("leistungsdaten") -> Player
+    job "values" -> detailed squad page ("kader")       -> PlayerValue
 
 Failures are isolated per club: one bad page is logged and counted, and the
 run continues with the next club instead of losing hours of scraping.
+The exception is an expired WAF session: every following page would fail too,
+so the run stops at once (the rows collected so far are still saved).
 """
 
 import logging
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Callable
 
 from . import config
-from .browser import BrowserSession
-from .csv_writer import save_csv
-from .leagues import League, club_stats_url
-from .parser import parse_clubs, parse_players
+from .browser import BrowserSession, SessionExpiredError
+from .leagues import League, club_squad_url, club_stats_url
+from .models import Club
+from .parser import parse_clubs, parse_market_values, parse_players
+from .writer import save
 
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Job:
+    name: str                                       # CLI name
+    dataset: str                                    # output folder name
+    club_url: Callable[[str, int], str]             # (club_id, year) -> URL
+    parse: Callable[[str, Club, str, date], list]   # (html, club, season, scraped_date) -> rows
+    description: str
+
+
+JOBS: dict[str, Job] = {
+    job.name: job
+    for job in [
+        Job("stats", "player_stats", club_stats_url, parse_players,
+            "player statistics: games, goals, assists, minutes"),
+        Job("values", "market_values", club_squad_url, parse_market_values,
+            "market values + height, foot, contract (snapshot as of the scrape day)"),
+    ]
+}
 
 
 @dataclass
 class RunStats:
     succeeded: int = 0
     failed: int = 0
+    failures: list[str] = field(default_factory=list)   # "Serie A 2026/2027: Inter - <error>"
+    session_expired: bool = False
 
-    def __iadd__(self, other: "RunStats") -> "RunStats":
-        self.succeeded += other.succeeded
-        self.failed += other.failed
-        return self
+    def add_failure(self, what: str) -> None:
+        self.failed += 1
+        self.failures.append(what)
 
 
 def current_season_year(today: date | None = None) -> int:
@@ -50,64 +81,77 @@ def season_label(year: int) -> str:
 
 
 def run(
+    job: Job,
     years: list[int],
     leagues: list[League],
     *,
     test_mode: bool = False,
     headed: bool = False,
 ) -> RunStats:
-    """Entry point of the whole scrape. Returns how many clubs succeeded / failed."""
+    """Entry point of a whole job. Returns how many clubs succeeded / failed."""
     output_dir = config.TEST_DATA_DIR if test_mode else config.DATA_DIR
     club_limit = config.TEST_CLUBS_PER_LEAGUE if test_mode else None
-    scraped_date = date.today().isoformat()
+    run_at = datetime.now()   # one timestamp for all files of this run
 
-    log.info("Seasons: %s | leagues: %s | mode: %s",
+    log.info("Job: %s | seasons: %s | leagues: %s | mode: %s",
+             job.name,
              ", ".join(season_label(y) for y in years),
              ", ".join(lg.name for lg in leagues),
              "TEST" if test_mode else "FULL")
 
     total = RunStats()
     with BrowserSession(headed=headed) as browser:
-        for year in years:
-            for league in leagues:
-                total += _scrape_league(browser, league, year,
-                                        club_limit, scraped_date, output_dir)
+        try:
+            for year in years:
+                for league in leagues:
+                    _scrape_league(browser, job, league, year,
+                                   club_limit, run_at, output_dir, total)
+        except SessionExpiredError as exc:
+            log.error("Stopping the run: %s", exc)
+            total.session_expired = True
 
     log.info("Done. Clubs succeeded: %d, failed: %d", total.succeeded, total.failed)
     return total
 
 
-def _scrape_league(browser, league, year, club_limit, scraped_date, output_dir) -> RunStats:
+def _scrape_league(browser, job, league, year, club_limit, run_at, output_dir,
+                   stats: RunStats) -> None:
+    """Scrape one league into `stats`. Lets SessionExpiredError through to stop the run."""
     season = season_label(year)
     log.info("=== %s %s ===", league.name, season)
 
     try:
         clubs = parse_clubs(browser.get_page(league.clubs_url(year)), league)
-    except Exception:
+    except SessionExpiredError:
+        raise
+    except Exception as exc:
         log.exception("Could not load club list for %s %s - skipping league", league.name, season)
-        return RunStats()
+        # Counted as a failure so the exit code tells cron something went wrong.
+        stats.add_failure(f"{league.name} {season}: club list - {exc}")
+        return
 
     clubs = clubs[:club_limit] if club_limit else clubs
     log.info("Found %d clubs", len(clubs))
 
-    stats = RunStats()
-    league_players = []
+    league_rows = []
+    try:
+        for i, club in enumerate(clubs, start=1):
+            try:
+                html = browser.get_page(job.club_url(club.transfermarkt_id, year))
+                rows = job.parse(html, club, season, run_at.date())
+                if not rows:
+                    raise ValueError("no players parsed")
+            except SessionExpiredError:
+                raise
+            except Exception as exc:
+                log.error("[%d/%d] %s - FAILED: %s", i, len(clubs), club.name, exc)
+                stats.add_failure(f"{league.name} {season}: {club.name} - {exc}")
+                continue
 
-    for i, club in enumerate(clubs, start=1):
-        try:
-            html = browser.get_page(club_stats_url(club.transfermarkt_id, year))
-            players = parse_players(html, club, season, scraped_date)
-            if not players:
-                raise ValueError("no players parsed")
-        except Exception as exc:
-            log.error("[%d/%d] %s - FAILED: %s", i, len(clubs), club.name, exc)
-            stats.failed += 1
-            continue
-
-        league_players.extend(players)
-        stats.succeeded += 1
-        log.info("[%d/%d] %s - %d players", i, len(clubs), club.name, len(players))
-
-    # One CSV per league, written after all its clubs are collected.
-    save_csv(league_players, league.name, year, output_dir)
-    return stats
+            league_rows.extend(rows)
+            stats.succeeded += 1
+            log.info("[%d/%d] %s - %d players", i, len(clubs), club.name, len(rows))
+    finally:
+        # One file per league, written after its clubs are collected -
+        # also when the run is being stopped, so finished clubs are kept.
+        save(league_rows, job.dataset, league.key, year, run_at, output_dir)

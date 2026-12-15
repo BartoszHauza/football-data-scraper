@@ -5,5 +5,8 @@ undetected-chromedriver==3.5.5
 setuptools>=70          # undetected-chromedriver imports distutils (removed in Python 3.12)
 PyVirtualDisplay==3.0
 
+# Output
+pyarrow==26.0.1
+
 # Config
 python-dotenv==1.2.2

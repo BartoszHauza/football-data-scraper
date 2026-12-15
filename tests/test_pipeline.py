@@ -1,13 +1,23 @@
 import csv
+from dataclasses import fields
 from datetime import date, datetime
 
+import pyarrow.parquet as pq
 import pytest
 
 from football_scraper.__main__ import parse_args
-from football_scraper.leagues import LEAGUES, club_stats_url
-from football_scraper.models import Player
-from football_scraper.pipeline import current_season_year
-from football_scraper.csv_writer import build_filename, save_csv
+from football_scraper.leagues import LEAGUES, club_squad_url, club_stats_url
+from football_scraper.models import Player, PlayerValue
+from football_scraper.pipeline import JOBS, current_season_year
+from football_scraper.writer import SCHEMAS, build_stem, save
+
+RUN_AT = datetime(2026, 12, 15, 17, 56)
+
+PALMER = Player(568177, "Cole Palmer", "Chelsea FC", "CHE", 20, "Attacking Midfield", 23,
+                "England", 52, 45, 18, 14, 3715, "2024/2025", date(2026, 4, 23), "Premier League")
+NO_VALUE = PlayerValue(999, "Unknown Player", "Chelsea FC", "Goalkeeper", None, None, "",
+                       None, None, None, None, None, None, "2026/2027", date(2026, 12, 15),
+                       "Premier League")
 
 
 @pytest.mark.parametrize("today, expected", [
@@ -27,36 +37,154 @@ def test_urls():
     assert club_stats_url("631", 2020) == (
         "https://www.transfermarkt.com/a/leistungsdaten/verein/631/saison_id/2020/plus/1"
     )
-
-
-def test_build_filename():
-    assert build_filename("Premier League", 2024, datetime(2026, 4, 23, 17, 56)) == (
-        "Premier_League_2024_2025_20260423_1756.csv"
+    assert club_squad_url("631", 2026) == (
+        "https://www.transfermarkt.com/a/kader/verein/631/saison_id/2026/plus/1"
     )
 
 
-def test_save_csv_roundtrip(tmp_path):
-    player = Player("Cole Palmer", "Chelsea FC", "CHE", 20, "Attacking Midfield", 23,
-                    "England", 52, 45, 18, 14, 3715, "2024/2025", "2026-04-23", "Premier League")
-    path = save_csv([player], "Premier League", 2024, tmp_path)
+@pytest.mark.parametrize("model", [Player, PlayerValue])
+def test_parquet_schema_matches_model(model):
+    # Guards against adding a field to the dataclass but forgetting the schema.
+    assert SCHEMAS[model].names == [f.name for f in fields(model)]
 
-    with open(path, encoding="utf-8-sig") as f:
+
+def test_build_stem():
+    assert build_stem("premier_league", 2024, RUN_AT) == "premier_league_2024_2025_1756"
+
+
+def test_save_writes_parquet_and_csv(tmp_path):
+    parquet_path, csv_path = save([PALMER], "player_stats", "premier_league", 2024, RUN_AT, tmp_path)
+
+    assert parquet_path == (tmp_path / "parquet/player_stats/2026-12-15/"
+                            "premier_league_2024_2025_1756.parquet")
+    table = pq.read_table(parquet_path)
+    assert table.schema == SCHEMAS[Player]
+    row = table.to_pylist()[0]
+    assert row["player_id"] == 568177
+    assert row["minutes_played"] == 3715
+    assert row["scraped_date"] == date(2026, 4, 23)
+
+    assert csv_path == tmp_path / "csv/player_stats/2026-12-15/premier_league_2024_2025_1756.csv"
+    with open(csv_path, encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     assert rows[0]["name"] == "Cole Palmer"
-    assert rows[0]["minutes_played"] == "3715"
+    assert rows[0]["scraped_date"] == "2026-04-23"
 
 
-def test_save_csv_skips_empty(tmp_path):
-    assert save_csv([], "Premier League", 2024, tmp_path) is None
+def test_save_keeps_missing_values_as_null(tmp_path):
+    parquet_path, csv_path = save([NO_VALUE], "market_values", "premier_league", 2026, RUN_AT, tmp_path)
+
+    row = pq.read_table(parquet_path).to_pylist()[0]
+    assert row["market_value_eur"] is None
+    assert row["height_cm"] is None
+    with open(csv_path, encoding="utf-8-sig") as f:
+        assert next(csv.DictReader(f))["market_value_eur"] == ""
 
 
-def test_cli_requires_a_season():
+def test_save_skips_empty(tmp_path):
+    assert save([], "player_stats", "premier_league", 2024, RUN_AT, tmp_path) == []
+    assert not any(tmp_path.iterdir())
+
+
+def test_cli_requires_a_job_and_a_season():
     with pytest.raises(SystemExit):
         parse_args([])
+    with pytest.raises(SystemExit):
+        parse_args(["stats"])
 
 
 def test_cli_flags():
-    args = parse_args(["--years", "2020", "2024", "--league", "serie_a", "--test"])
+    args = parse_args(["values", "--years", "2020", "2024", "--league", "serie_a", "--test"])
+    assert args.job == "values"
     assert args.years == [2020, 2024]
     assert args.league == ["serie_a"]
     assert args.test and not args.headed
+
+
+def test_every_job_is_a_cli_command():
+    for name in JOBS:
+        assert parse_args([name, "--current"]).job == name
+
+
+# --- run outcome: exit codes, e-mail report, stopping on expired session -----
+from football_scraper import __main__ as cli, pipeline
+from football_scraper.browser import SessionExpiredError
+from football_scraper.models import Club
+from football_scraper.pipeline import RunStats
+
+
+def test_exit_codes():
+    assert cli.exit_code(RunStats(succeeded=5)) == cli.EXIT_OK
+    assert cli.exit_code(RunStats(succeeded=4, failed=1)) == cli.EXIT_FAILURES
+    assert cli.exit_code(RunStats(session_expired=True)) == cli.EXIT_SESSION_EXPIRED
+
+
+def test_failure_report_for_expired_session():
+    stats = RunStats(succeeded=3, session_expired=True)
+    subject, body = cli.failure_report(["stats", "--current"], stats, "logs/x.log")
+    assert "session expired" in subject
+    assert "refresh_session.sh stats --current" in body
+
+
+def test_failure_report_lists_failures():
+    stats = RunStats(succeeded=1)
+    stats.add_failure("Serie A 2026/2027: Inter - boom")
+    subject, body = cli.failure_report(["values", "--current"], stats, "logs/x.log")
+    assert subject.startswith("1 failure")
+    assert "Inter - boom" in body
+
+
+class FakeBrowser:
+    """Serves the club list, then one club page, then the WAF hits."""
+    def __init__(self, *args, **kwargs):
+        self.calls = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        pass
+
+    def get_page(self, url):
+        self.calls += 1
+        if self.calls == 1:
+            return "club list"
+        if self.calls == 2:
+            return "club page"
+        raise SessionExpiredError("cookie expired")
+
+
+def test_run_stops_on_expired_session_and_keeps_scraped_rows(monkeypatch, tmp_path):
+    clubs = [Club(f"Club {i}", str(i), "CLU", "Serie A", "IT1") for i in range(5)]
+    monkeypatch.setattr(pipeline, "BrowserSession", FakeBrowser)
+    monkeypatch.setattr(pipeline, "parse_clubs", lambda html, league: clubs)
+    monkeypatch.setattr(pipeline.config, "DATA_DIR", tmp_path)
+    job = pipeline.Job("stats", "player_stats", club_stats_url,
+                       lambda html, club, season, day: [PALMER], "test")
+
+    stats = pipeline.run(job, [2026], [LEAGUES["serie_a"], LEAGUES["la_liga"]])
+
+    assert stats.session_expired
+    assert (stats.succeeded, stats.failed) == (1, 0)   # no pointless per-club timeouts
+    saved = list((tmp_path / "parquet" / "player_stats").rglob("*.parquet"))
+    assert [p.name.startswith("serie_a") for p in saved] == [True]   # La Liga never started
+
+
+def test_notification_request(monkeypatch):
+    from football_scraper import notify
+    monkeypatch.setattr(notify.config, "NTFY_SERVER", "https://ntfy.example/")
+    monkeypatch.setattr(notify.config, "NTFY_TOPIC", "secret-topic")
+    monkeypatch.setattr(notify.config, "NOTIFY_EMAIL", "me@example.com")
+    monkeypatch.setattr(notify.config, "NTFY_TOKEN", "tk_abc")
+
+    req = notify.build_request("Session expired", "Zażółć gęślą jaźń")
+    assert req.full_url == "https://ntfy.example/secret-topic"
+    assert req.get_header("Email") == "me@example.com"
+    assert req.get_header("Authorization") == "Bearer tk_abc"
+    assert req.data.decode("utf-8") == "Zażółć gęślą jaźń"
+
+
+def test_notification_disabled_without_topic(monkeypatch):
+    from football_scraper import notify
+    monkeypatch.setattr(notify.config, "NTFY_TOPIC", "")
+    assert notify.send_notification("x", "y") is False

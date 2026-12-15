@@ -1,7 +1,7 @@
 [project]
 name = "football-scraper"
-version = "2.0.0"
-description = "Transfermarkt player statistics scraper for the top 6 European leagues (CSV export)."
+version = "3.0.0"
+description = "Transfermarkt player statistics and market value scraper for the top 6 European leagues (Parquet + CSV)."
 requires-python = ">=3.10"
 readme = "README.md"
 

@@ -45,3 +45,12 @@ RANDOM_DELAY_RANGE = (3, 8)
 # --- Test mode ---------------------------------------------------------------
 # With --test only this many clubs per league are scraped (fast smoke test).
 TEST_CLUBS_PER_LEAGUE = 2
+
+# --- Notifications ---------------------------------------------------------------
+# When a scheduled run fails (e.g. the WAF cookie expired), a message is sent
+# through ntfy (no account, no password - see notify.py). The topic name acts
+# as the only "secret", so use a random one. Empty NTFY_TOPIC = notifications off.
+NTFY_SERVER = os.getenv("NTFY_SERVER", "https://ntfy.sh")
+NTFY_TOPIC = os.getenv("NTFY_TOPIC", "")
+NOTIFY_EMAIL = os.getenv("NOTIFY_EMAIL", "")   # optional: ntfy forwards the message here
+NTFY_TOKEN = os.getenv("NTFY_TOKEN", "")       # needed for NOTIFY_EMAIL on ntfy.sh
