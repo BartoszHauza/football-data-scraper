@@ -18,6 +18,12 @@ Failures are isolated per club: one bad page is logged and counted, and the
 run continues with the next club instead of losing hours of scraping.
 The exception is an expired WAF session: every following page would fail too,
 so the run stops at once (the rows collected so far are still saved).
+
+A league + season scraped without any failure gets a marker file
+(data/_done/<dataset>/<league>_<season>). With `skip_done` such leagues are
+not scraped again, so a long backfill can be stopped and resumed. A league
+that failed part-way has no marker and is scraped again in full (a new,
+complete snapshot file - the newest file of a league + season wins).
 """
 
 import logging
@@ -80,6 +86,10 @@ def season_label(year: int) -> str:
     return f"{year}/{year + 1}"
 
 
+def done_marker(output_dir, dataset: str, league_key: str, year: int):
+    return output_dir / "_done" / dataset / f"{league_key}_{year}_{year + 1}"
+
+
 def run(
     job: Job,
     years: list[int],
@@ -87,6 +97,7 @@ def run(
     *,
     test_mode: bool = False,
     headed: bool = False,
+    skip_done: bool = False,
 ) -> RunStats:
     """Entry point of a whole job. Returns how many clubs succeeded / failed."""
     output_dir = config.TEST_DATA_DIR if test_mode else config.DATA_DIR
@@ -99,13 +110,21 @@ def run(
              ", ".join(lg.name for lg in leagues),
              "TEST" if test_mode else "FULL")
 
+    todo = [(year, league) for year in years for league in leagues
+            if not (skip_done and done_marker(output_dir, job.dataset, league.key, year).exists())]
+    if skip_done and len(todo) < len(years) * len(leagues):
+        log.info("Skipping %d league season(s) already done", len(years) * len(leagues) - len(todo))
+
     total = RunStats()
+    if not todo:
+        log.info("Nothing to do.")
+        return total
+
     with BrowserSession(headed=headed) as browser:
         try:
-            for year in years:
-                for league in leagues:
-                    _scrape_league(browser, job, league, year,
-                                   club_limit, run_at, output_dir, total)
+            for year, league in todo:
+                _scrape_league(browser, job, league, year,
+                               club_limit, run_at, output_dir, total)
         except SessionExpiredError as exc:
             log.error("Stopping the run: %s", exc)
             total.session_expired = True
@@ -134,6 +153,7 @@ def _scrape_league(browser, job, league, year, club_limit, run_at, output_dir,
     log.info("Found %d clubs", len(clubs))
 
     league_rows = []
+    failures_before = stats.failed
     try:
         for i, club in enumerate(clubs, start=1):
             try:
@@ -155,3 +175,9 @@ def _scrape_league(browser, job, league, year, club_limit, run_at, output_dir,
         # One file per league, written after its clubs are collected -
         # also when the run is being stopped, so finished clubs are kept.
         save(league_rows, job.dataset, league.key, year, run_at, output_dir)
+
+    # Reached only when the loop was not interrupted by an expired session.
+    if clubs and stats.failed == failures_before:
+        marker = done_marker(output_dir, job.dataset, league.key, year)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(f"{len(league_rows)} rows, {run_at:%Y-%m-%d %H:%M}\n")

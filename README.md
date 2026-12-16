@@ -85,6 +85,17 @@ python -m football_scraper values --current --league serie_a # selected leagues
 
 `--test` scrapes only 2 clubs per league into `data/test/`. Run `python -m football_scraper --help` to see all options.
 
+### Historical backfill
+
+```bash
+./scripts/backfill.sh stats 1999 2025    # player stats for every closed season, oldest first
+```
+
+It runs one season at a time and uploads each one to the data lake when it is done. If the verification cookie
+expires, the backfill stops. Refresh the session and start the same command again: leagues already finished are
+skipped (`--skip-done`, which checks the markers in `data/_done/`). Market values are collected only for the current
+season, through cron.
+
 ### Data lake (ADLS Gen2)
 
 `python -m football_scraper.upload` copies `data/parquet/` to an Azure Data Lake Storage Gen2 container with the

@@ -188,3 +188,40 @@ def test_notification_disabled_without_topic(monkeypatch):
     from football_scraper import notify
     monkeypatch.setattr(notify.config, "NTFY_TOPIC", "")
     assert notify.send_notification("x", "y") is False
+
+
+class WorkingBrowser(FakeBrowser):
+    """Every page loads fine."""
+    def get_page(self, url):
+        self.calls += 1
+        return "page"
+
+
+def test_skip_done_resumes_after_expired_session(monkeypatch, tmp_path):
+    clubs = [Club(f"Club {i}", str(i), "CLU", "Serie A", "IT1") for i in range(3)]
+    monkeypatch.setattr(pipeline, "parse_clubs", lambda html, league: clubs)
+    monkeypatch.setattr(pipeline.config, "DATA_DIR", tmp_path)
+    job = pipeline.Job("stats", "player_stats", club_stats_url,
+                       lambda html, club, season, day: [PALMER], "test")
+    leagues = [LEAGUES["serie_a"], LEAGUES["la_liga"]]
+
+    # A complete run marks both leagues done...
+    monkeypatch.setattr(pipeline, "BrowserSession", WorkingBrowser)
+    assert pipeline.run(job, [2005], leagues).succeeded == 6
+    assert pipeline.done_marker(tmp_path, "player_stats", "serie_a", 2005).exists()
+
+    # ...so a resumed run skips them without opening the browser.
+    monkeypatch.setattr(pipeline, "BrowserSession", None)
+    assert pipeline.run(job, [2005], leagues, skip_done=True).succeeded == 0
+
+
+def test_interrupted_league_is_not_marked_done(monkeypatch, tmp_path):
+    clubs = [Club(f"Club {i}", str(i), "CLU", "Serie A", "IT1") for i in range(5)]
+    monkeypatch.setattr(pipeline, "BrowserSession", FakeBrowser)   # expires after one club
+    monkeypatch.setattr(pipeline, "parse_clubs", lambda html, league: clubs)
+    monkeypatch.setattr(pipeline.config, "DATA_DIR", tmp_path)
+    job = pipeline.Job("stats", "player_stats", club_stats_url,
+                       lambda html, club, season, day: [PALMER], "test")
+
+    pipeline.run(job, [2005], [LEAGUES["serie_a"]])
+    assert not pipeline.done_marker(tmp_path, "player_stats", "serie_a", 2005).exists()

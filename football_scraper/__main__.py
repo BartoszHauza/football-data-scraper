@@ -28,6 +28,7 @@ examples:
   python -m football_scraper stats --current --test         # quick smoke test (2 clubs/league)
   python -m football_scraper values --current --league premier_league serie_a
   python -m football_scraper stats --current --headed       # visible Chrome, solve WAF manually
+  python -m football_scraper stats --year 2005 --skip-done  # skip leagues already done (resume)
 """
 
 
@@ -48,6 +49,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                         help=f"only {config.TEST_CLUBS_PER_LEAGUE} clubs per league, output to data/test/")
     common.add_argument("--headed", action="store_true",
                         help="show Chrome on the real display (no Xvfb) and wait for manual verification")
+    common.add_argument("--skip-done", action="store_true",
+                        help="skip league seasons already scraped without failures (resume a backfill)")
     common.add_argument("-v", "--verbose", action="store_true", help="debug logging")
 
     parser = argparse.ArgumentParser(
@@ -123,7 +126,8 @@ def main(argv=None) -> int:
     leagues = [LEAGUES[key] for key in (args.league or LEAGUES)]
 
     try:
-        stats = run(JOBS[args.job], years, leagues, test_mode=args.test, headed=args.headed)
+        stats = run(JOBS[args.job], years, leagues, test_mode=args.test, headed=args.headed,
+                    skip_done=args.skip_done)
     except Exception as exc:
         # Unexpected crash (Chrome did not start, disk full...) - still tell someone.
         log.exception("Run crashed")
