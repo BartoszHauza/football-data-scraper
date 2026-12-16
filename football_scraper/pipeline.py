@@ -64,6 +64,7 @@ JOBS: dict[str, Job] = {
 @dataclass
 class RunStats:
     succeeded: int = 0
+    rows: int = 0
     failed: int = 0
     failures: list[str] = field(default_factory=list)   # "Serie A 2026/2027: Inter - <error>"
     session_expired: bool = False
@@ -129,7 +130,7 @@ def run(
             log.error("Stopping the run: %s", exc)
             total.session_expired = True
 
-    log.info("Done. Clubs succeeded: %d, failed: %d", total.succeeded, total.failed)
+    log.info("Done. Clubs succeeded: %d, failed: %d, rows: %d", total.succeeded, total.failed, total.rows)
     return total
 
 
@@ -170,6 +171,7 @@ def _scrape_league(browser, job, league, year, club_limit, run_at, output_dir,
 
             league_rows.extend(rows)
             stats.succeeded += 1
+            stats.rows += len(rows)
             log.info("[%d/%d] %s - %d players", i, len(clubs), club.name, len(rows))
     finally:
         # One file per league, written after its clubs are collected -

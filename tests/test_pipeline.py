@@ -225,3 +225,11 @@ def test_interrupted_league_is_not_marked_done(monkeypatch, tmp_path):
 
     pipeline.run(job, [2005], [LEAGUES["serie_a"]])
     assert not pipeline.done_marker(tmp_path, "player_stats", "serie_a", 2005).exists()
+
+
+def test_success_notification_is_tagged(monkeypatch):
+    from football_scraper import notify
+    monkeypatch.setattr(notify.config, "NTFY_TOPIC", "secret-topic")
+    req = notify.build_request("Job finished", "ok", success=True)
+    assert "white_check_mark" in req.get_header("Tags")
+    assert "warning" in notify.build_request("Failed", "x").get_header("Tags")

@@ -15,6 +15,10 @@
 # should reach the lake too. It skips files already there, and does nothing
 # if ADLS is not configured in .env.
 #
+# Notifications (ntfy): failures are reported by the Python modules; a fully
+# successful run sends a short summary from here. NOTIFY_SUCCESS=0 turns that
+# off (backfill.sh sends one summary at the end instead of one per season).
+#
 # Exit code = the scraper's exit code (non-zero if any club failed), or 3 if
 # only the upload failed, so cron or a monitoring wrapper can react.
 # ------------------------------------------------------------
@@ -23,6 +27,9 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 mkdir -p logs
 
+job=${1:-}
+started=$(date +%s)
+
 flock logs/.scraper.lock venv/bin/python -m football_scraper "$@"
 scrape_code=$?
 
@@ -30,11 +37,24 @@ upload_args=()
 [[ " $* " == *" --test "* ]] && upload_args+=(--test)
 
 if grep -qs '^ADLS_SAS_TOKEN=.' .env; then
-    venv/bin/python -m football_scraper.upload "${upload_args[@]}"
+    upload_out=$(venv/bin/python -m football_scraper.upload "${upload_args[@]}" 2>&1)
     upload_code=$?
+    echo "$upload_out"
+    upload_summary=$(grep -o 'Uploaded: .*' <<< "$upload_out" | tail -1)
 else
     echo "ADLS not configured in .env - skipping upload"
     upload_code=0
+    upload_summary="upload skipped (ADLS not configured)"
+fi
+
+if (( scrape_code == 0 && upload_code == 0 )) && [[ "${NOTIFY_SUCCESS:-1}" != 0 ]]; then
+    log_file=$(ls -t logs/"${job}"_*.log 2>/dev/null | head -1)
+    scrape_summary=$(grep -o 'Clubs succeeded: .*' "$log_file" 2>/dev/null | tail -1)
+    minutes=$(( ($(date +%s) - started) / 60 ))
+    venv/bin/python -m football_scraper.notify --success "Job finished: $*" \
+        "Scrape: ${scrape_summary:-?}
+Data lake: ${upload_summary:-?}
+Duration: ${minutes} min" || true
 fi
 
 if (( scrape_code != 0 )); then

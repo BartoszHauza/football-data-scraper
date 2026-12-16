@@ -10,6 +10,7 @@
 # - Resumable: league seasons already finished are skipped (--skip-done).
 #   When the WAF session expires the backfill stops (a notification is sent);
 #   after ./scripts/refresh_session.sh just start this script again.
+# - Notifications: failures per season as usual, success once at the end.
 # ------------------------------------------------------------
 set -uo pipefail
 
@@ -20,6 +21,8 @@ fi
 job=$1 from=$2 to=$3
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+export NOTIFY_SUCCESS=0   # no "job finished" push for every single season
+started=$(date +%s)
 
 failed_seasons=()
 for (( year = from; year <= to; year++ )); do
@@ -37,4 +40,10 @@ if (( ${#failed_seasons[@]} )); then
     echo "Finished with failures in seasons: ${failed_seasons[*]} - rerun this script to retry them."
     exit 1
 fi
+hours=$(( ($(date +%s) - started) / 3600 ))
+rows=$(find data/_done/ -type f -newermt "@$started" -exec cat {} + 2>/dev/null | awk '{s += $1} END {print s + 0}')
 echo "Backfill $job $from-$to complete."
+venv/bin/python -m football_scraper.notify --success "Backfill complete: $job $from-$to" \
+    "All $(( to - from + 1 )) seasons scraped and uploaded to the data lake.
+Rows in this session: $rows
+Duration of this session: ${hours} h" || true
