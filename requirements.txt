@@ -8,5 +8,8 @@ PyVirtualDisplay==3.0
 # Output
 pyarrow==26.0.1
 
+# Data lake upload
+azure-storage-file-datalake==12.26.1
+
 # Config
 python-dotenv==1.2.2

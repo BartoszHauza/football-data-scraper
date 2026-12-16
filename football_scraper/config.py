@@ -54,3 +54,12 @@ NTFY_SERVER = os.getenv("NTFY_SERVER", "https://ntfy.sh")
 NTFY_TOPIC = os.getenv("NTFY_TOPIC", "")
 NOTIFY_EMAIL = os.getenv("NOTIFY_EMAIL", "")   # optional: ntfy forwards the message here
 NTFY_TOKEN = os.getenv("NTFY_TOKEN", "")       # needed for NOTIFY_EMAIL on ntfy.sh
+
+# --- Data lake (ADLS Gen2) ---------------------------------------------------
+# Parquet files are uploaded with `python -m football_scraper.upload`.
+# ADLS_SAS_TOKEN: a SAS token scoped to the container (no account key) - it
+# expires and can be revoked in the portal. Empty values = upload disabled.
+ADLS_ACCOUNT = os.getenv("ADLS_ACCOUNT", "")          # storage account name
+ADLS_CONTAINER = os.getenv("ADLS_CONTAINER", "")      # container (file system)
+ADLS_SAS_TOKEN = os.getenv("ADLS_SAS_TOKEN", "")
+ADLS_ROOT = os.getenv("ADLS_ROOT", "transfermarkt")   # folder inside the container

@@ -45,6 +45,7 @@ flowchart LR
     A[League page] -->|clubs| B[Club page<br/>stats / squad]
     B -->|HTML| C[Parser]
     C -->|rows| D[(Parquet + CSV<br/>per league)]
+    D -->|Parquet| E[(ADLS Gen2<br/>data lake)]
 ```
 
 - **Bot protection.** Transfermarkt is behind AWS WAF. The scraper uses a real Chrome browser
@@ -63,6 +64,7 @@ flowchart LR
 | [`pipeline.py`](football_scraper/pipeline.py) | Job definitions, seasons → leagues → clubs loop |
 | [`leagues.py`](football_scraper/leagues.py) | League config and URLs (adding a league = one line) |
 | [`writer.py`](football_scraper/writer.py) | Parquet schemas, Parquet + CSV output |
+| [`upload.py`](football_scraper/upload.py) | Parquet files → Azure Data Lake Storage Gen2 |
 
 ## Usage
 
@@ -83,9 +85,21 @@ python -m football_scraper values --current --league serie_a # selected leagues
 
 `--test` scrapes only 2 clubs per league into `data/test/`. Run `python -m football_scraper --help` to see all options.
 
+### Data lake (ADLS Gen2)
+
+`python -m football_scraper.upload` copies `data/parquet/` to an Azure Data Lake Storage Gen2 container with the
+same folder layout, under `transfermarkt/` (with `--test`, `data/test/parquet/` goes to `transfermarkt/test/`).
+
+- **No account key in the project.** It authenticates with a SAS token scoped to one container. The token has an
+  expiry date and can be revoked. Settings are in `.env`, see `.env.example`.
+- **Idempotent.** A file is created only if it is not in the lake yet, so reruns never overwrite a snapshot,
+  and the size of every uploaded file is checked.
+- `--dry-run` lists what would be uploaded. Failed uploads send a notification like failed scrapes.
+
 ### Scheduling
 
-[`scripts/run_job.sh`](scripts/run_job.sh) runs one job and returns its exit code. A lock makes jobs wait for each
+[`scripts/run_job.sh`](scripts/run_job.sh) runs one job, uploads its Parquet files to the data lake and returns
+the job's exit code (`3` if only the upload failed). A lock makes jobs wait for each
 other, because both use the same Chrome profile. Example `crontab -e`:
 
 ```cron
