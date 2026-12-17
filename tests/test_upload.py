@@ -3,7 +3,10 @@ from pathlib import Path
 from azure.core import MatchConditions
 from azure.core.exceptions import ResourceExistsError
 
-from football_scraper.upload import find_files, remote_path, upload_files
+import os
+import time
+
+from football_scraper.upload import csv_twin, find_files, prune_files, remote_path, upload_files
 
 
 class FakeFile:
@@ -23,6 +26,8 @@ class FakeFile:
         self.lake[self.path] = self.pending[:length]
 
     def get_file_properties(self):
+        if self.path not in self.lake:
+            raise FileNotFoundError(self.path)
         return type("Props", (), {"size": len(self.lake[self.path])})()
 
 
@@ -80,3 +85,57 @@ def test_one_failure_does_not_stop_others(tmp_path):
     broken.get_file_client = get_file_client
     stats = upload_files(broken, files, tmp_path, "transfermarkt")
     assert len(stats.uploaded) == 1 and len(stats.failed) == 1
+
+
+def with_csv_twins(parquet_root: Path, files: list[Path]) -> list[Path]:
+    twins = [csv_twin(f, parquet_root) for f in files]
+    for c in twins:
+        c.parent.mkdir(parents=True, exist_ok=True)
+        c.write_text("csv")
+    return twins
+
+
+def age(path: Path, days: float) -> None:
+    old = time.time() - days * 86400
+    os.utime(path, (old, old))
+
+
+def test_csv_twin(tmp_path):
+    f = tmp_path / "parquet" / "player_stats" / "2026-12-15" / "x_1756.parquet"
+    assert csv_twin(f, tmp_path / "parquet") == tmp_path / "csv" / "player_stats" / "2026-12-15" / "x_1756.csv"
+
+
+def test_prune_deletes_only_old_files_confirmed_in_lake(tmp_path):
+    root = tmp_path / "parquet"
+    old_ok, new = make_files(root)
+    old_missing = root / "player_stats" / "2026-12-08" / "la_liga_2026_2027_0400.parquet"
+    old_missing.parent.mkdir(parents=True)
+    old_missing.write_bytes(b"PAR1")
+    twins = with_csv_twins(root, [old_ok, new, old_missing])
+
+    lake = {}
+    upload_files(FakeFileSystem(lake), [old_ok, new], root, "transfermarkt")   # old_missing never uploaded
+    for f in (old_ok, old_missing):
+        age(f, 7)
+
+    stats = prune_files(FakeFileSystem(lake), [old_ok, new, old_missing], root, "transfermarkt", 4)
+
+    assert len(stats.deleted) == 1 and len(stats.kept) == 2
+    assert not old_ok.exists() and not twins[0].exists()
+    assert not old_ok.parent.exists() and not twins[0].parent.exists()   # empty folders removed
+    assert new.exists() and twins[1].exists()                    # too new
+    assert old_missing.exists() and twins[2].exists()            # not in the lake
+
+
+def test_prune_keeps_file_with_size_mismatch(tmp_path):
+    root = tmp_path / "parquet"
+    files = make_files(root)
+    lake = {}
+    upload_files(FakeFileSystem(lake), files, root, "transfermarkt")
+    lake[remote_path(files[0], root, "transfermarkt")] = b"truncated"
+    for f in files:
+        age(f, 7)
+
+    stats = prune_files(FakeFileSystem(lake), files, root, "transfermarkt", 4)
+    assert files[0].exists() and not files[1].exists()
+    assert len(stats.deleted) == 1

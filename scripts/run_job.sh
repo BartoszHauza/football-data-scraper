@@ -15,6 +15,10 @@
 # should reach the lake too. It skips files already there, and does nothing
 # if ADLS is not configured in .env.
 #
+# After a fully successful upload, local Parquet + CSV files older than
+# PRUNE_DAYS (default 4) are deleted if the lake holds them - so the machine
+# keeps roughly the latest snapshot only. PRUNE_DAYS=0 disables it.
+#
 # Notifications (ntfy): failures are reported by the Python modules; a fully
 # successful run sends a short summary from here. NOTIFY_SUCCESS=0 turns that
 # off (backfill.sh sends one summary at the end instead of one per season).
@@ -35,6 +39,8 @@ scrape_code=$?
 
 upload_args=()
 [[ " $* " == *" --test "* ]] && upload_args+=(--test)
+prune_days=${PRUNE_DAYS:-4}
+[[ "$prune_days" != 0 ]] && upload_args+=(--prune-days "$prune_days")
 
 if grep -qs '^ADLS_SAS_TOKEN=.' .env; then
     upload_out=$(venv/bin/python -m football_scraper.upload "${upload_args[@]}" 2>&1)

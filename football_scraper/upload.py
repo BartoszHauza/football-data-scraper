@@ -20,11 +20,19 @@ has a new name). Running it twice, or after a partly failed run, is safe.
     python -m football_scraper.upload            # data/parquet/ -> lake
     python -m football_scraper.upload --test     # data/test/parquet/ -> lake/test/
     python -m football_scraper.upload --dry-run  # only list what would be sent
+    python -m football_scraper.upload --prune-days 4   # then delete local copies
+
+Pruning keeps the scraper machine from piling up a second copy of the lake.
+After a fully successful upload, every local Parquet file older than N days
+is deleted - but only if the lake holds it with the same size - together with
+its CSV twin (data/csv/..., same name). Anything not confirmed in the lake
+stays. data/_done/ (backfill progress markers) is never touched.
 """
 
 import argparse
 import logging
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -101,12 +109,65 @@ def upload_files(file_system, files: list[Path], local_root: Path, remote_root: 
     return stats
 
 
+@dataclass
+class PruneStats:
+    deleted: list[str] = field(default_factory=list)
+    kept: list[str] = field(default_factory=list)   # too new, or not confirmed in the lake
+
+
+def csv_twin(parquet_file: Path, parquet_root: Path) -> Path:
+    """data/parquet/a/b.parquet -> data/csv/a/b.csv (the writer's layout)."""
+    relative = parquet_file.relative_to(parquet_root).with_suffix(".csv")
+    return parquet_root.parent / "csv" / relative
+
+
+def in_lake(file_system, target: str, size: int) -> bool:
+    try:
+        return file_system.get_file_client(target).get_file_properties().size == size
+    except Exception:   # not found, no access, network - all mean "not confirmed"
+        return False
+
+
+def remove_empty_dirs(root: Path) -> None:
+    if not root.is_dir():
+        return
+    for folder in sorted((d for d in root.rglob("*") if d.is_dir()), reverse=True):
+        if not any(folder.iterdir()):
+            folder.rmdir()
+
+
+def prune_files(file_system, files: list[Path], local_root: Path, remote_root: str,
+                older_than_days: float, now: float | None = None) -> PruneStats:
+    """Delete local files older than `older_than_days` that the lake holds in full."""
+    cutoff = (now if now is not None else time.time()) - older_than_days * 86400
+    stats = PruneStats()
+    for local_file in files:
+        if local_file.stat().st_mtime > cutoff:
+            stats.kept.append(str(local_file))
+            continue
+        target = remote_path(local_file, local_root, remote_root)
+        if not in_lake(file_system, target, local_file.stat().st_size):
+            stats.kept.append(str(local_file))
+            log.warning("Not confirmed in the lake, keeping: %s", local_file)
+            continue
+        local_file.unlink()
+        csv_twin(local_file, local_root).unlink(missing_ok=True)
+        stats.deleted.append(target)
+        log.debug("Pruned local copy of %s", target)
+    remove_empty_dirs(local_root)
+    remove_empty_dirs(local_root.parent / "csv")
+    return stats
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m football_scraper.upload",
                                      description="Upload Parquet files to ADLS Gen2.")
     parser.add_argument("--test", action="store_true",
                         help="upload data/test/parquet/ to <root>/test/ instead")
     parser.add_argument("--dry-run", action="store_true", help="only list the files")
+    parser.add_argument("--prune-days", type=float, metavar="N",
+                        help="after a successful upload, delete local Parquet + CSV files "
+                             "older than N days that are confirmed in the lake")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
                         datefmt="%H:%M:%S")
@@ -128,7 +189,8 @@ def main(argv=None) -> int:
         return 1
 
     try:
-        stats = upload_files(connect(), files, local_root, remote_root)
+        file_system = connect()
+        stats = upload_files(file_system, files, local_root, remote_root)
     except Exception as exc:
         log.exception("Upload crashed")
         send_notification(f"ADLS upload crashed: {type(exc).__name__}", str(exc))
@@ -140,6 +202,16 @@ def main(argv=None) -> int:
         send_notification(f"{len(stats.failed)} file(s) not uploaded to ADLS",
                           "\n".join(stats.failed))
         return 1
+
+    if args.prune_days is not None:
+        try:
+            pruned = prune_files(file_system, files, local_root, remote_root, args.prune_days)
+        except Exception:
+            # The upload itself succeeded; a failed cleanup only leaves files behind.
+            log.exception("Pruning local files failed")
+        else:
+            log.info("Pruned %d local file(s) older than %g days (and their CSVs), kept %d",
+                     len(pruned.deleted), args.prune_days, len(pruned.kept))
     return 0
 
 

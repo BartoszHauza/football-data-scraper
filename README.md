@@ -106,11 +106,15 @@ same folder layout, under `transfermarkt/` (with `--test`, `data/test/parquet/` 
 - **Idempotent.** A file is created only if it is not in the lake yet, so reruns never overwrite a snapshot,
   and the size of every uploaded file is checked.
 - `--dry-run` lists what would be uploaded. Failed uploads send a notification like failed scrapes.
+- `--prune-days N` cleans up the scraper machine after a fully successful upload: local Parquet files older than
+  N days, and their CSV copies, are deleted, but only if the lake holds them with the same size.
+  `data/_done/` is never touched.
 
 ### Scheduling
 
 [`scripts/run_job.sh`](scripts/run_job.sh) runs one job, uploads its Parquet files to the data lake and returns
-the job's exit code (`3` if only the upload failed). A lock makes jobs wait for each
+the job's exit code (`3` if only the upload failed). It prunes local files older than 4 days that are in the lake
+(`PRUNE_DAYS=0` turns that off), so the machine keeps only the latest snapshot. A lock makes jobs wait for each
 other, because both use the same Chrome profile. Example `crontab -e`:
 
 ```cron
